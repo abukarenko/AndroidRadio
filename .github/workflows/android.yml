@@ -15,15 +15,18 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3.2.2
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
       - uses: gradle/actions/setup-gradle@v4
       - name: Build and test
-        run: |
-          sdkmanager "platforms;android-35" "build-tools;35.0.0"
-          ./gradlew :app:testDebugUnitTest :app:lintRelease :app:assembleRelease
+        run: ./gradlew :app:testDebugUnitTest :app:lintRelease :app:assembleRelease
       - uses: actions/upload-artifact@v4
         with:
           name: AndroidRadio-unsigned
@@ -36,10 +39,15 @@ jobs:
     environment: android-release
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3.2.2
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
       - uses: actions/download-artifact@v4
         with:
           name: AndroidRadio-unsigned
@@ -52,7 +60,6 @@ jobs:
           ANDROID_RELEASE_ALIAS: ${{ vars.ANDROID_RELEASE_ALIAS }}
           ANDROID_RELEASE_CERT_SHA256: ${{ vars.ANDROID_RELEASE_CERT_SHA256 }}
         run: |
-          sdkmanager "build-tools;35.0.0"
           umask 077
           export ANDROID_RELEASE_KEYSTORE="$(mktemp)"
           trap 'rm -f "$ANDROID_RELEASE_KEYSTORE"' EXIT
