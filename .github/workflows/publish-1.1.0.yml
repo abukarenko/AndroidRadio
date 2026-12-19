@@ -1,0 +1,65 @@
+name: Publish AndroidRadio 1.1.0 APK
+on:
+  push:
+    branches: ['release/androidradio-1.1.0']
+    paths: ['.github/workflows/publish-1.1.0.yml']
+permissions:
+  contents: write
+jobs:
+  publish:
+    if: github.repository == 'abukarenko/AndroidRadio' && github.ref == 'refs/heads/release/androidradio-1.1.0'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify and publish the existing signed APK
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: abukarenko/AndroidRadio
+          APK_SHA256: 0b38fafede9f1548b6defcc9ebb869e230c47d6240b42a8a87ec6036bfa24320
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          cd "$work"
+          apk=AndroidRadio-1.1.0.apk
+          : > "$apk"
+          for sha in \
+            a04322855e7ee202ef694293fd79773cba32e068 \
+            7e7ff767742a2840b43fb2f654cb9d0ff01eab95 \
+            5a7f41c163a8705093cb67f3d7bffebf58b83761 \
+            fb921a6a763281ea0ca723196d632aea13eb9ed3 \
+            213a8b22cd5f412498890f6f83a27a41bfa5e654 \
+            a20af701565646cee2b711cccc7e54c0efa125c0 \
+            9743e4479256be8344ca7ec71704da328804320a \
+            e1e8b6ecd6e9866a4f5ea25e61e15a89b2019ada \
+            5d0977472def8dabde362cae1287501218315f6b \
+            5271597ccb893170c6d70afcf5d7ad79645d180c \
+            9429de1e81eaa2e765258ccea91a20f6dd7d37d3 \
+            2a89d34ba8491fcb2c7b9c5667a337f26b46ad61 \
+            880fa3e64c1a7673c03a4c1cf339065d38840a39 \
+            c2d566428b091da37364fc7a5ab5789192f0b9f1 \
+            7d0802317bd656b0296cf6eccb0ba68c3c9f40f2 \
+            6a9bbafe1d529f4c2f35602fc990913b364726a9 \
+            6d02e25d2c710482b546f9277ee6939b44ed9316 \
+            375c615b89135ade696978aa614de33aa622292e \
+            b9a779fdc9d382e8bf14ea332fa16f97d6590da5
+          do
+            gh api --method GET -H 'Accept: application/vnd.github.raw+json' "repos/$GH_REPO/git/blobs/$sha" >> "$apk"
+          done
+          printf '%s  %s\n' "$APK_SHA256" "$apk" | sha256sum -c -
+          cat > notes.md <<'EOF'
+          Готовый APK для **чистой установки** на Android 8.0 и новее.
+          Скачай `AndroidRadio-1.1.0.apk` из раздела **Assets** (не архив исходников).
+
+          - Оценки станций от 1 до 5 звёзд и сброс оценки.
+          - Несколько жанров, фильтр и сортировка по названию, жанру и рейтингу.
+          - Импорт и экспорт списка, обмен с WebStream, онлайн-поиск.
+
+          **Подпись:** APK подписан проверочным ключом 1.1.0, не исходным ключом 1.0.1. Он не обновляет установленную старую версию без переустановки. Не удаляй старое приложение, если в нём нужны станции и настройки. Подпись будущих обновлений пока не настроена.
+
+          SHA-256 APK: `0b38fafede9f1548b6defcc9ebb869e230c47d6240b42a8a87ec6036bfa24320`
+          EOF
+          gh release create v1.1.0 "$apk" --target '30fb64ec69bcdd7abd5a58b40ca5016cd8be3d43' --title 'AndroidRadio 1.1.0' --notes-file notes.md --latest
+          mkdir verified
+          gh release download v1.1.0 --pattern "$apk" --dir verified
+          printf '%s  %s\n' "$APK_SHA256" "verified/$apk" | sha256sum -c -
