@@ -1,0 +1,7 @@
+<resources>
+    <style name="Theme.AndroidRadio" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowBackground">#101816</item>
+        <item name="android:colorAccent">#8BE5B9</item>
+    </style>
+</resources>
