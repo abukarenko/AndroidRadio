@@ -25,6 +25,7 @@ import androidx.media3.extractor.metadata.id3.TextInformationFrame
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionError
 import androidx.media3.session.SessionResult
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
@@ -114,13 +115,13 @@ class RadioService : MediaSessionService() {
                 session: MediaSession, controller: MediaSession.ControllerInfo, command: SessionCommand, args: Bundle
             ): ListenableFuture<SessionResult> {
                 if (controller.uid != applicationInfo.uid || controller.packageName != packageName) {
-                    return Futures.immediateFuture(SessionResult(SessionResult.RESULT_ERROR_PERMISSION_DENIED))
+                    return Futures.immediateFuture(SessionResult(SessionError.ERROR_PERMISSION_DENIED))
                 }
                 return when (command.customAction) {
                     PLAY_STATION -> {
                         val station = store.load().firstOrNull { it.id == args.getString("id") }
                         if (station == null) {
-                            Futures.immediateFuture(SessionResult(SessionResult.RESULT_ERROR_BAD_VALUE))
+                            Futures.immediateFuture(SessionResult(SessionError.ERROR_BAD_VALUE))
                         } else {
                             openStation(station)
                             Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
