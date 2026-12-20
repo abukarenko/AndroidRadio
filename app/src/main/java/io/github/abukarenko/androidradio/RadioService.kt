@@ -2,6 +2,10 @@ package io.github.abukarenko.androidradio
 
 import android.app.PendingIntent
 import android.content.Intent
+import android.content.SharedPreferences
+import android.os.Bundle
+import androidx.media3.common.ForwardingSimpleBasePlayer
+import androidx.media3.common.MediaMetadata
 import android.net.Uri
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -20,6 +24,8 @@ import androidx.media3.extractor.metadata.id3.ApicFrame
 import androidx.media3.extractor.metadata.id3.TextInformationFrame
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionResult
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CancellationException
@@ -38,9 +44,12 @@ internal data class OnAir(
     val stationId: String? = null,
     val track: Track? = null,
     val cover: Any? = null,
-    val message: String? = null
+    val message: String? = null,
+    val openingStationId: String? = null
 )
 internal val onAir = MutableStateFlow(OnAir())
+internal const val PLAY_STATION = "io.github.abukarenko.androidradio.PLAY_STATION"
+internal const val CANCEL_OPENING = "io.github.abukarenko.androidradio.CANCEL_OPENING"
 
 @UnstableApi
 class RadioService : MediaSessionService() {
@@ -48,6 +57,15 @@ class RadioService : MediaSessionService() {
     private lateinit var player: ExoPlayer
     private lateinit var store: StationStore
     private var session: MediaSession? = null
+    private lateinit var stationPlayer: StationPlayer
+    private var openingJob: Job? = null
+    private var navigation = emptyList<Station>()
+    private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        when (key) {
+            null, "stations", "station_sort", "station_genre_filter" -> refreshNavigation()
+            "last_station" -> stationPlayer.refresh()
+        }
+    }
     private var retryJob: Job? = null
     private var stableJob: Job? = null
     private var coverJob: Job? = null
@@ -76,7 +94,46 @@ class RadioService : MediaSessionService() {
         }
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        session = MediaSession.Builder(this, player).setSessionActivity(open).setCallback(object : MediaSession.Callback {
+        stationPlayer = StationPlayer(player)
+        refreshNavigation()
+        store.prefs.registerOnSharedPreferenceChangeListener(prefsListener)
+        session = MediaSession.Builder(this, stationPlayer).setSessionActivity(open).setCallback(object : MediaSession.Callback {
+            override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult {
+                if (controller.uid != applicationInfo.uid || controller.packageName != packageName) {
+                    return super.onConnect(session, controller)
+                }
+                val commands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
+                    .add(SessionCommand(PLAY_STATION, Bundle.EMPTY))
+                    .add(SessionCommand(CANCEL_OPENING, Bundle.EMPTY))
+                    .build()
+                return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                    .setAvailableSessionCommands(commands).build()
+            }
+
+            override fun onCustomCommand(
+                session: MediaSession, controller: MediaSession.ControllerInfo, command: SessionCommand, args: Bundle
+            ): ListenableFuture<SessionResult> {
+                if (controller.uid != applicationInfo.uid || controller.packageName != packageName) {
+                    return Futures.immediateFuture(SessionResult(SessionResult.RESULT_ERROR_PERMISSION_DENIED))
+                }
+                return when (command.customAction) {
+                    PLAY_STATION -> {
+                        val station = store.load().firstOrNull { it.id == args.getString("id") }
+                        if (station == null) {
+                            Futures.immediateFuture(SessionResult(SessionResult.RESULT_ERROR_BAD_VALUE))
+                        } else {
+                            openStation(station)
+                            Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                        }
+                    }
+                    CANCEL_OPENING -> {
+                        cancelOpening()
+                        Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                    }
+                    else -> super.onCustomCommand(session, controller, command, args)
+                }
+            }
+
             override fun onAddMediaItems(
                 mediaSession: MediaSession, controller: MediaSession.ControllerInfo, mediaItems: List<MediaItem>
             ): ListenableFuture<List<MediaItem>> {
@@ -92,6 +149,86 @@ class RadioService : MediaSessionService() {
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
+
+    private fun refreshNavigation() {
+        navigation = displayStations(store.load(), "", store.genreFilter, store.sort)
+        stationPlayer.refresh()
+    }
+
+    private fun stationFor(next: Boolean): Station? =
+        adjacentStation(navigation, onAir.value.openingStationId ?: player.currentMediaItem?.mediaId
+            ?: onAir.value.stationId ?: store.prefs.getString("last_station", null), next)
+
+    private inner class StationPlayer(delegate: Player) : ForwardingSimpleBasePlayer(delegate) {
+        fun refresh() = invalidateState()
+
+        override fun getState(): State {
+            val state = super.getState()
+            val commands = state.availableCommands.buildUpon()
+                .remove(Player.COMMAND_SEEK_TO_NEXT)
+                .remove(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+                .remove(Player.COMMAND_SEEK_TO_PREVIOUS)
+                .remove(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+            if (stationFor(true) != null) {
+                commands.add(Player.COMMAND_SEEK_TO_NEXT).add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+            }
+            if (stationFor(false) != null) {
+                commands.add(Player.COMMAND_SEEK_TO_PREVIOUS).add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+            }
+            return state.buildUpon().setAvailableCommands(commands.build()).build()
+        }
+
+        override fun handleSeek(mediaItemIndex: Int, positionMs: Long, seekCommand: Int): ListenableFuture<*> {
+            val next = when (seekCommand) {
+                Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM -> true
+                Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> false
+                else -> return super.handleSeek(mediaItemIndex, positionMs, seekCommand)
+            }
+            stationFor(next)?.let(::openStation)
+            return Futures.immediateVoidFuture()
+        }
+
+        override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
+            if (!playWhenReady) cancelOpening()
+            return super.handleSetPlayWhenReady(playWhenReady)
+        }
+    }
+
+    private fun cancelOpening() {
+        openingJob?.cancel()
+        openingJob = null
+        onAir.update { it.copy(openingStationId = null) }
+        stationPlayer.refresh()
+    }
+
+    private fun openStation(station: Station) {
+        openingJob?.cancel()
+        player.pause()
+        // Retain the last media item during URL resolution so the active media session
+        // stays addressable by Bluetooth and notification controls between stations.
+        onAir.value = OnAir(openingStationId = station.id)
+        stationPlayer.refresh()
+        openingJob = scope.launch {
+            try {
+                val source = RadioNet.resolve(station.url)
+                val extras = Bundle().apply { if (source.hls) putString("hlsPlaylist", source.url) }
+                val builder = MediaItem.Builder().setMediaId(station.id).setUri(Uri.parse(source.url))
+                    .setMediaMetadata(MediaMetadata.Builder().setTitle(station.name).setStation(station.name)
+                        .setIsPlayable(true).setExtras(extras).build())
+                if (source.hls) builder.setMimeType(MimeTypes.APPLICATION_M3U8)
+                player.setMediaItem(builder.build())
+                onAir.update { it.copy(openingStationId = null) }
+                player.prepare()
+                player.play()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                player.clearMediaItems()
+                onAir.value = OnAir(stationId = station.id, message = "Не удалось открыть адрес станции")
+                stationPlayer.refresh()
+            }
+        }
+    }
 
     private val events = object : Player.Listener {
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
@@ -216,6 +353,7 @@ class RadioService : MediaSessionService() {
     }
 
     private fun showTrack(track: Track, embedded: ByteArray? = null) {
+        if (onAir.value.openingStationId != null) return
         val previous = current
         val sameSong = previous != null && previous.title == track.title && previous.artist == track.artist
         if (sameSong && embedded == null && (track.artwork == null || track.artwork == previous?.artwork)) return
@@ -246,6 +384,7 @@ class RadioService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        store.prefs.unregisterOnSharedPreferenceChangeListener(prefsListener)
         scope.cancel()
         session?.release()
         session = null

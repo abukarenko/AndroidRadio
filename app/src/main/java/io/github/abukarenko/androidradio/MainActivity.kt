@@ -1,7 +1,6 @@
 package io.github.abukarenko.androidradio
 
 import android.content.ComponentName
-import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -39,16 +38,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.media3.common.MediaItem
-import androidx.media3.common.MediaMetadata
-import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import androidx.media3.session.SessionCommand
 import coil.compose.AsyncImage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.Executor
@@ -106,18 +102,15 @@ private fun RadioScreen(store: StationStore, controller: MediaController?, faile
     val air by onAir.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     var stations by remember { mutableStateOf(store.load()) }
-    var selected by rememberSaveable { mutableStateOf(store.prefs.getString("last_station", null)) }
     var filter by rememberSaveable { mutableStateOf("") }
     var sort by remember { mutableStateOf(store.sort) }
     var genreFilter by remember { mutableStateOf(store.genreFilter) }
     var playback by remember { mutableStateOf(Playback(volume = store.prefs.getFloat("volume", 1f))) }
-    var working by remember { mutableStateOf<String?>(null) }
-    var problem by remember { mutableStateOf<String?>(null) }
+    val working = air.openingStationId
     var edit by remember { mutableStateOf<Station?>(null) }
     var removing by remember { mutableStateOf<Station?>(null) }
     var config by remember { mutableStateOf(false) }
     var lookup by remember { mutableStateOf(store.prefs.getBoolean("online_art", true)) }
-    var job by remember { mutableStateOf<Job?>(null) }
     val resolver = LocalContext.current.contentResolver
     var directory by rememberSaveable { mutableStateOf(false) }
     var fileAction by remember { mutableStateOf(false) }
@@ -222,51 +215,33 @@ private fun RadioScreen(store: StationStore, controller: MediaController?, faile
     }
 
     fun play(s: Station) {
-        if (controller == null) { problem = "Служба радио ещё не подключена"; return }
-        job?.cancel()
-        // Quit the old live stream before resolving a different station.
-        controller.pause()
-        controller.clearMediaItems()
-        selected = s.id
-        working = s.id
-        problem = null
-        job = scope.launch {
-            try {
-                val source = RadioNet.resolve(s.url)
-                val extras = Bundle().apply { if (source.hls) putString("hlsPlaylist", source.url) }
-                val uri = Uri.parse(source.url)
-                val builder = MediaItem.Builder().setMediaId(s.id).setUri(uri)
-                    .setRequestMetadata(MediaItem.RequestMetadata.Builder().setMediaUri(uri).build())
-                    .setMediaMetadata(MediaMetadata.Builder().setTitle(s.name).setStation(s.name)
-                        .setIsPlayable(true).setExtras(extras).build())
-                if (source.hls) builder.setMimeType(MimeTypes.APPLICATION_M3U8)
-                controller.setMediaItem(builder.build())
-                controller.prepare()
-                controller.play()
-                working = null
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                working = null
-                problem = "Не удалось открыть адрес станции"
-            }
-        }
+        controller?.sendCustomCommand(SessionCommand(PLAY_STATION, Bundle.EMPTY),
+            Bundle().apply { putString("id", s.id) })
     }
 
-    val station = stations.firstOrNull { it.id == (working ?: playback.id ?: selected) } ?: stations.firstOrNull()
+    fun cancelOpening() {
+        controller?.sendCustomCommand(SessionCommand(CANCEL_OPENING, Bundle.EMPTY), Bundle.EMPTY)
+    }
+
+    val station = stations.firstOrNull { it.id == (working ?: playback.id ?: air.stationId ?: store.prefs.getString("last_station", null)) } ?: stations.firstOrNull()
     val actualTrack = if (air.stationId == station?.id && working == null && playback.id == station?.id) air.track else null
     val artwork = if (actualTrack != null) air.cover else null
     val line = when {
-        problem != null -> problem!!
         failed -> "Нет связи со службой"
         working != null -> "Открываем станцию…"
-        air.message != null && playback.id == station?.id -> air.message!!
+        air.message != null && air.stationId == station?.id -> air.message!!
         playback.state == Player.STATE_BUFFERING && playback.requested -> "Буферизация…"
         playback.isPlaying -> "В эфире"
         playback.id != null && !playback.requested -> "Пауза"
         else -> "Выбери станцию"
     }
     val genres = remember(stations) { stationGenres(stations) }
+    val navigationList = remember(stations, genreFilter, sort) {
+        displayStations(stations, "", genreFilter, sort)
+    }
+    val anchor = working ?: playback.id ?: air.stationId ?: store.prefs.getString("last_station", null)
+    val previousEnabled = controller != null && adjacentStation(navigationList, anchor, false) != null
+    val nextEnabled = controller != null && adjacentStation(navigationList, anchor, true) != null
     val onMatch = remember(stations, filter, genreFilter, sort) {
         displayStations(stations, filter, genreFilter, sort)
     }
@@ -290,14 +265,16 @@ private fun RadioScreen(store: StationStore, controller: MediaController?, faile
             item {
                 NowPlaying(station, actualTrack, artwork, line, playback, working != null,
                     enabled = controller != null && station != null,
+                    previousEnabled = previousEnabled,
+                    nextEnabled = nextEnabled,
+                    onPrevious = { controller?.seekToPrevious() },
+                    onNext = { controller?.seekToNext() },
                     onToggle = {
                         if (working != null) {
-                            job?.cancel()
-                            working = null
+                            cancelOpening()
                         } else if (playback.id == station?.id && playback.requested) {
                             controller?.pause()
                         } else if (playback.id == station?.id && playback.state == Player.STATE_READY) {
-                            problem = null
                             controller?.play()
                         } else station?.let(::play)
                     },
@@ -427,10 +404,9 @@ private fun RadioScreen(store: StationStore, controller: MediaController?, faile
         AlertDialog(onDismissRequest = { removing = null }, title = { Text("Удалить станцию?") },
             text = { Text(entry.name) },
             confirmButton = { TextButton({
-                if (working == entry.id) { job?.cancel(); working = null }
+                if (working == entry.id) cancelOpening()
                 if (playback.id == entry.id) { controller?.pause(); controller?.clearMediaItems() }
-                if (selected == entry.id) {
-                    selected = null
+                if (store.prefs.getString("last_station", null) == entry.id) {
                     store.prefs.edit().remove("last_station").apply()
                 }
                 changeStations(stations.filterNot { it.id == entry.id })
@@ -460,7 +436,8 @@ private fun RadioScreen(store: StationStore, controller: MediaController?, faile
 private fun NowPlaying(
     station: Station?, track: Track?, artwork: Any?, line: String, playback: Playback,
     opening: Boolean, enabled: Boolean, onToggle: () -> Unit, onVolume: (Float) -> Unit,
-    onRating: (Int) -> Unit
+    onRating: (Int) -> Unit,
+    previousEnabled: Boolean, nextEnabled: Boolean, onPrevious: () -> Unit, onNext: () -> Unit
 ) {
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(
         Brush.linearGradient(listOf(Color(0xFF203C31), Color(0xFF192923), Color(0xFF18241F))))
@@ -493,8 +470,12 @@ private fun NowPlaying(
         }
         Spacer(Modifier.height(12.dp))
         val buttonLabel = if (opening) "Отменить" else if (playback.requested) "Пауза" else "Слушать"
-        Button(onToggle, enabled = enabled, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(13.dp)) {
-            Text(buttonLabel, fontWeight = FontWeight.Bold)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            StationSkipButton(previousEnabled, false, onPrevious)
+            Button(onToggle, enabled = enabled, modifier = Modifier.weight(1f), shape = RoundedCornerShape(13.dp)) {
+                Text(buttonLabel, fontWeight = FontWeight.Bold, maxLines = 1)
+            }
+            StationSkipButton(nextEnabled, true, onNext)
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text("Громкость", color = quiet, fontSize = 12.sp)
@@ -503,6 +484,27 @@ private fun NowPlaying(
             Text("${(playback.volume * 100).toInt()}%", color = quiet, fontSize = 12.sp)
         }
         if (station != null) RatingEditor(station.rating, onRating)
+    }
+}
+
+@Composable
+private fun StationSkipButton(enabled: Boolean, next: Boolean, onClick: () -> Unit) {
+    FilledTonalIconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(48.dp).semantics {
+        contentDescription = if (next) "Следующая станция" else "Предыдущая станция"
+    }) {
+        Canvas(Modifier.size(21.dp)) {
+            val color = mint.copy(alpha = if (enabled) 1f else .38f)
+            fun x(fraction: Float) = size.width * if (next) fraction else 1f - fraction
+            val path = androidx.compose.ui.graphics.Path().apply {
+                moveTo(x(.16f), size.height * .16f)
+                lineTo(x(.67f), center.y)
+                lineTo(x(.16f), size.height * .84f)
+                close()
+            }
+            drawPath(path, color)
+            drawLine(color, Offset(x(.79f), size.height * .19f), Offset(x(.79f), size.height * .81f),
+                strokeWidth = 2.dp.toPx(), cap = StrokeCap.Round)
+        }
     }
 }
 
