@@ -188,6 +188,7 @@ class RadioService : MediaSessionService() {
                     .setTitle(title)
                     .setDisplayTitle(title)
                     .setArtist(track?.artist?.takeIf { it.isNotBlank() })
+                    .setSubtitle(track?.artist?.takeIf { it.isNotBlank() } ?: station)
                     .setAlbumTitle(station)
                     .build()
                 result.setPlaylist(backing.currentTimeline, backing.currentTracks, metadata)
