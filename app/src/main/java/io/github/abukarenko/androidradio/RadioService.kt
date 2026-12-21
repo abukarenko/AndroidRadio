@@ -160,7 +160,7 @@ class RadioService : MediaSessionService() {
         adjacentStation(navigation, onAir.value.openingStationId ?: player.currentMediaItem?.mediaId
             ?: onAir.value.stationId ?: store.prefs.getString("last_station", null), next)
 
-    private inner class StationPlayer(delegate: Player) : ForwardingSimpleBasePlayer(delegate) {
+    private inner class StationPlayer(private val backing: Player) : ForwardingSimpleBasePlayer(backing) {
         fun refresh() = invalidateState()
 
         override fun getState(): State {
@@ -176,7 +176,23 @@ class RadioService : MediaSessionService() {
             if (stationFor(false) != null) {
                 commands.add(Player.COMMAND_SEEK_TO_PREVIOUS).add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
             }
-            return state.buildUpon().setAvailableCommands(commands.build()).build()
+            val result = state.buildUpon().setAvailableCommands(commands.build())
+            val item = backing.currentMediaItem
+            if (item != null) {
+                val station = item.mediaMetadata.station?.toString() ?: item.mediaMetadata.title?.toString()
+                val track = current.takeIf { onAir.value.stationId == item.mediaId }
+                val title = track?.title?.takeIf { it.isNotBlank() } ?: station
+                // Publish to the system media session (including Bluetooth AVRCP) without
+                // replacing the live media item or touching the playback position.
+                val metadata = backing.mediaMetadata.buildUpon()
+                    .setTitle(title)
+                    .setDisplayTitle(title)
+                    .setArtist(track?.artist?.takeIf { it.isNotBlank() })
+                    .setAlbumTitle(station)
+                    .build()
+                result.setPlaylist(backing.currentTimeline, backing.currentTracks, metadata)
+            }
+            return result.build()
         }
 
         override fun handleSeek(mediaItemIndex: Int, positionMs: Long, seekCommand: Int): ListenableFuture<*> {
@@ -362,6 +378,7 @@ class RadioService : MediaSessionService() {
         coverJob?.cancel()
         val serial = ++coverSerial
         onAir.update { it.copy(track = track, cover = embedded ?: track.artwork) }
+        stationPlayer.refresh()
         if (embedded != null || track.artwork != null || !store.prefs.getBoolean("online_art", true)) return
         // Avoid asking the external artwork service about generic station names and announcements.
         if (track.artist.isBlank()) return
