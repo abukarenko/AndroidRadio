@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import wave
 import xml.etree.ElementTree as ET
 
 PACKAGE = "io.github.abukarenko.androidradio"
@@ -37,19 +38,19 @@ REQUESTS = []
 
 @contextmanager
 def test_streams(root):
-    sample = pathlib.Path(root, "test.mp3")
-    subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
-                    "anullsrc=r=44100:cl=mono", "-t", "120", "-c:a", "libmp3lame",
-                    "-b:a", "64k", "-write_xing", "0", "-id3v2_version", "0", str(sample)], check=True)
+    sample = pathlib.Path(root, "test.wav")
+    with wave.open(str(sample), "wb") as audio:
+        audio.setparams((1, 1, 8000, 0, "NONE", "not compressed"))
+        audio.writeframes(bytes([128]) * (8000 * 120))
     data = sample.read_bytes()
     interval = 8192
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             REQUESTS.append(self.path)
-            icy = self.path == "/Gamma.mp3"
+            icy = self.path == "/Gamma.wav"
             self.send_response(200)
-            self.send_header("Content-Type", "audio/mpeg")
+            self.send_header("Content-Type", "audio/wav")
             if icy:
                 self.send_header("icy-metaint", str(interval))
             self.end_headers()
@@ -82,7 +83,7 @@ def set_test_stations():
     ET.SubElement(root, "boolean", {"name": "online_art", "value": "false"})
     ET.SubElement(root, "string", {"name": "station_sort"}).text = "NAME_ASC"
     ET.SubElement(root, "string", {"name": "stations"}).text = json.dumps([
-        {"id": name.lower(), "name": name, "url": f"http://127.0.0.1:8765/{name}.mp3"}
+        {"id": name.lower(), "name": name, "url": f"http://127.0.0.1:8765/{name}.wav"}
         for name in IDS
     ])
     adb("shell", f"run-as {PACKAGE} sh -c 'cat > {PREF}'", stdin=ET.tostring(root, encoding="unicode"))
@@ -135,7 +136,7 @@ def main():
     expect_metadata("Intro Signal", "Synth Artist")
     adb("shell", "input", "keyevent", "KEYCODE_HOME")
     expect_metadata("Evening Signal", "Synth Artist")
-    assert REQUESTS.count("/Gamma.mp3") == 1, f"Metadata update reopened stream: {REQUESTS}"
+    assert REQUESTS.count("/Gamma.wav") == 1, f"Metadata update reopened stream: {REQUESTS}"
     adb("shell", "cmd", "media_session", "dispatch", "next")
     expect_station("Alpha")
     expect_metadata("Alpha")
