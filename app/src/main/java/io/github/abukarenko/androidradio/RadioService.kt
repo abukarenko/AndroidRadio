@@ -4,6 +4,8 @@ import android.app.PendingIntent
 import android.content.Intent
 import android.content.SharedPreferences
 import android.os.Bundle
+import android.os.PowerManager
+import android.util.Log
 import androidx.media3.common.ForwardingSimpleBasePlayer
 import androidx.media3.common.MediaMetadata
 import android.net.Uri
@@ -89,7 +91,9 @@ class RadioService : MediaSessionService() {
             setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
                 .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
             setHandleAudioBecomingNoisy(true)
-            setWakeMode(C.WAKE_MODE_LOCAL)
+            // All station streams are network streams. Keep the network and CPU
+            // available while playing/buffering even with no visible Activity.
+            setWakeMode(C.WAKE_MODE_NETWORK)
             volume = store.prefs.getFloat("volume", 1f).coerceIn(0f, 1f)
             addListener(events)
         }
@@ -150,6 +154,17 @@ class RadioService : MediaSessionService() {
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // Media3's default tests isPlaying, which is false while buffering. Keep
+        // the already-foreground service while the user still requests a live stream.
+        // Do not restart paused/stopped playback or keep a non-foreground service alive.
+        if (isPlaybackOngoing && player.playWhenReady && player.currentMediaItem != null) {
+            Log.d("RadioService", "Task removed while playback requested; retaining foreground service")
+            return
+        }
+        super.onTaskRemoved(rootIntent)
+    }
 
     private fun refreshNavigation() {
         navigation = displayStations(store.load(), "", store.genreFilter, store.sort)
@@ -297,6 +312,7 @@ class RadioService : MediaSessionService() {
             store.prefs.edit().putFloat("volume", volume).apply()
         }
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            Log.d("RadioService", "playWhenReady=$playWhenReady reason=$reason")
             if (!playWhenReady) {
                 retryJob?.cancel()
                 onAir.update { it.copy(message = null) }
@@ -314,9 +330,14 @@ class RadioService : MediaSessionService() {
             }
         }
         override fun onPlaybackStateChanged(playbackState: Int) {
+            Log.d("RadioService", "Playback state=$playbackState foreground=$isPlaybackOngoing")
             if (playbackState == Player.STATE_ENDED && player.playWhenReady) retry("Поток завершился", true)
         }
+        override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
+            Log.d("RadioService", "Playback suppression=$playbackSuppressionReason")
+        }
         override fun onPlayerError(error: PlaybackException) {
+            Log.w("RadioService", "Playback errorCode=${error.errorCode}")
             when (error.errorCode) {
                 PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
                 PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED,
@@ -362,11 +383,23 @@ class RadioService : MediaSessionService() {
         retryCount = (retryCount + 1).coerceAtMost(5)
         onAir.update { it.copy(message = "$reason. Повтор через ${wait / 1000} с") }
         retryJob = scope.launch {
-            delay(wait)
-            if (!player.playWhenReady || player.currentMediaItem?.mediaId != item.mediaId) return@launch
-            onAir.update { it.copy(message = "Переподключение…") }
-            if (ended) player.seekToDefaultPosition()
-            player.prepare()
+            // ExoPlayer normally owns the wake lock, but releases it on IDLE/ENDED.
+            // A bounded lease covers the coroutine delay until the next prepare.
+            val cpu = getSystemService(PowerManager::class.java)
+                ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "$packageName:retry")
+                ?.apply {
+                    setReferenceCounted(false)
+                    acquire(wait + 10_000L)
+                }
+            try {
+                delay(wait)
+                if (!player.playWhenReady || player.currentMediaItem?.mediaId != item.mediaId) return@launch
+                onAir.update { it.copy(message = "Переподключение…") }
+                if (ended) player.seekToDefaultPosition()
+                player.prepare()
+            } finally {
+                if (cpu?.isHeld == true) cpu.release()
+            }
         }
     }
 
@@ -403,6 +436,7 @@ class RadioService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        Log.d("RadioService", "Service destroyed")
         store.prefs.unregisterOnSharedPreferenceChangeListener(prefsListener)
         scope.cancel()
         session?.release()
