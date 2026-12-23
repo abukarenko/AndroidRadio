@@ -18,6 +18,9 @@ jobs:
           - revision: 68c6341b7bc21e391edb8af77c48a466a050945b
             label: current-1.1.2
             long_seconds: 30
+          - revision: 7c7bea153ab305978a25e4b26ec73b8951968a39
+            label: candidate-1.1.3
+            long_seconds: 1800
     name: ${{ matrix.label }}
     steps:
       - uses: actions/checkout@v4

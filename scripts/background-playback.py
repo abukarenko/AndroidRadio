@@ -145,10 +145,10 @@ def session_snapshot():
         hit = next((i for i, line in enumerate(lines) if PACKAGE in line and "Radio" in line), None)
     if hit is None:
         return None
-    section = "\n".join(lines[hit:hit + 28])
-    match = re.search(r"state=PlaybackState\s*\{state=(\d+), position=(\d+),.*?updated=(\d+)", section)
+    section = "\n".join(lines[hit:hit + 11])
+    match = re.search(r"state=PlaybackState\s*\{state=(?:[A-Z_]+\()?\s*(\d+)\)?, position=(\d+),.*?updated=(\d+)", section)
     if not match:
-        match = re.search(r"state=PlaybackState\s*\{state=(\d+), position=(\d+)", section)
+        match = re.search(r"state=PlaybackState\s*\{state=(?:[A-Z_]+\()?\s*(\d+)\)?, position=(\d+)", section)
     if not match:
         return None
     metadata = next((x.strip() for x in section.splitlines() if "metadata:" in x.lower()), "")
@@ -173,6 +173,7 @@ def sleeping():
 def checkpoint(label, duration, require_sleep=False, metadata=False):
     first = eventually(playing, f"{label}: playback/foreground missing", 40)
     initial = SENT.get("/Gamma.wav", 0)
+    number_connections = REQUESTS.count("/Gamma.wav")
     begin = time.monotonic()
     latest = first
     while time.monotonic() - begin < duration:
@@ -184,7 +185,9 @@ def checkpoint(label, duration, require_sleep=False, metadata=False):
     assert SENT.get("/Gamma.wav", 0) > initial, f"{label}: no further stream bytes"
     print(f"{label}: {duration}s state PLAYING, service foreground; stream bytes advancing;"
           f" position {first[1]} -> {latest[1]}; {latest[2]}", flush=True)
+    assert REQUESTS.count("/Gamma.wav") == number_connections, f"{label}: stream was reopened during playback"
     if metadata:
+        assert latest[1] > first[1], f"{label}: published playback position did not advance"
         assert first[2] != latest[2], f"{label}: dynamic metadata not advancing"
 
 
