@@ -22,9 +22,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -467,6 +469,8 @@ private fun NowPlaying(
                     else track?.artist.orEmpty(),
                     color = quiet, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
+            Spacer(Modifier.width(6.dp))
+            BufferIndicator(station?.id, playback.id, playback.requested, opening)
         }
         Spacer(Modifier.height(12.dp))
         val buttonLabel = if (opening) "Отменить" else if (playback.requested) "Пауза" else "Слушать"
@@ -484,6 +488,51 @@ private fun NowPlaying(
             Text("${(playback.volume * 100).toInt()}%", color = quiet, fontSize = 12.sp)
         }
         if (station != null) RatingEditor(station.rating, onRating)
+    }
+}
+
+@Composable
+private fun BufferIndicator(
+    stationId: String?, playingId: String?, requested: Boolean, opening: Boolean
+) {
+    val reading by radioBuffer.collectAsStateWithLifecycle()
+    val reserve = visibleBufferMs(reading, stationId, playingId, requested, opening)
+    val filled = bufferSegments(reserve)
+    val color = when {
+        reserve == null -> quiet
+        reserve < 3_000L -> MaterialTheme.colorScheme.error
+        reserve < 12_000L -> gold
+        else -> mint
+    }
+    val emptyColor = quiet.copy(alpha = 0.19f)
+    Column(
+        modifier = Modifier.width(48.dp).clearAndSetSemantics {
+            contentDescription = "Аудиобуфер"
+            stateDescription = bufferDescription(reserve)
+        },
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+            Canvas(Modifier.fillMaxSize()) {
+                val thickness = 7.dp.toPx()
+                val arcSize = Size(size.width - thickness, size.height - thickness)
+                val step = 360f / BUFFER_SEGMENTS
+                repeat(BUFFER_SEGMENTS) { index ->
+                    drawArc(
+                        color = if (index < filled) color else emptyColor,
+                        startAngle = -90f + index * step + 3f,
+                        sweepAngle = step - 6f,
+                        useCenter = false,
+                        topLeft = Offset(thickness / 2, thickness / 2),
+                        size = arcSize,
+                        style = Stroke(width = thickness, cap = StrokeCap.Butt)
+                    )
+                }
+            }
+            Text(bufferLabel(reserve), color = color, fontSize = 10.sp,
+                fontWeight = FontWeight.SemiBold, maxLines = 1)
+        }
+        Text("Буфер", color = quiet, fontSize = 9.sp, maxLines = 1)
     }
 }
 

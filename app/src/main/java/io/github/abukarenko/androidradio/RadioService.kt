@@ -39,6 +39,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -99,6 +102,22 @@ class RadioService : MediaSessionService() {
         }
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        // Sample the backing player, not the controller's potentially stale position.
+        // No periodic work while the screen is not collecting the indicator.
+        scope.launch {
+            radioBuffer.subscriptionCount.map { it > 0 }.distinctUntilChanged().collectLatest { visible ->
+                if (visible) {
+                    try {
+                        while (isActive) {
+                            publishBuffer()
+                            delay(500)
+                        }
+                    } finally {
+                        radioBuffer.value = BufferReading()
+                    }
+                }
+            }
+        }
         stationPlayer = StationPlayer(player)
         refreshNavigation()
         store.prefs.registerOnSharedPreferenceChangeListener(prefsListener)
@@ -236,6 +255,7 @@ class RadioService : MediaSessionService() {
 
     private fun openStation(station: Station) {
         openingJob?.cancel()
+        radioBuffer.value = BufferReading()
         player.pause()
         // Retain the last media item during URL resolution so the active media session
         // stays addressable by Bluetooth and notification controls between stations.
@@ -263,7 +283,24 @@ class RadioService : MediaSessionService() {
         }
     }
 
+    private fun publishBuffer() {
+        val id = player.currentMediaItem?.mediaId
+        radioBuffer.value = if (id == null || !player.playWhenReady || onAir.value.openingStationId != null) {
+            BufferReading()
+        } else {
+            val milliseconds = when (player.playbackState) {
+                Player.STATE_IDLE, Player.STATE_ENDED -> 0L
+                else -> player.totalBufferedDuration.takeIf { it >= 0L }
+            }
+            BufferReading(id, milliseconds)
+        }
+    }
+
     private val events = object : Player.Listener {
+        override fun onEvents(player: Player, events: Player.Events) {
+            if (radioBuffer.subscriptionCount.value > 0) publishBuffer()
+        }
+
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             retryJob?.cancel()
             stableJob?.cancel()
@@ -443,6 +480,7 @@ class RadioService : MediaSessionService() {
         session = null
         player.release()
         onAir.value = OnAir()
+        radioBuffer.value = BufferReading()
         super.onDestroy()
     }
 }
