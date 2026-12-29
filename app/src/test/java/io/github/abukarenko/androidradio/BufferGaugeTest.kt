@@ -33,7 +33,7 @@ class BufferGaugeTest {
         assertEquals("0с", bufferLabel(0))
         assertEquals("8с", bufferLabel(8_999))
         assertEquals("45с", bufferLabel(45_000))
-        assertEquals("99+", bufferLabel(120_000))
+        assertEquals("99+с", bufferLabel(120_000))
         assertEquals("8 с аудио; шкала до 30 с", bufferDescription(8_000))
     }
 }

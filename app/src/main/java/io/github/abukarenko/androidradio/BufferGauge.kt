@@ -27,7 +27,7 @@ internal fun bufferSegments(ms: Long?): Int {
 
 internal fun bufferLabel(ms: Long?): String = when {
     ms == null || ms < 0 -> "–"
-    ms >= 100_000L -> "99+"
+    ms >= 100_000L -> "99+с"
     else -> "${ms / 1000}с"
 }
 

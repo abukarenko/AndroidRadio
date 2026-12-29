@@ -507,8 +507,7 @@ private fun BufferIndicator(
     val emptyColor = quiet.copy(alpha = 0.19f)
     Column(
         modifier = Modifier.width(48.dp).clearAndSetSemantics {
-            contentDescription = "Аудиобуфер"
-            stateDescription = bufferDescription(reserve)
+            contentDescription = "Аудиобуфер: ${bufferDescription(reserve)}"
         },
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
